@@ -1,0 +1,100 @@
+#!/bin/bash
+#PBS -N 3f_sehtgnn
+#PBS -q dbgcsegpu2
+#PBS -l select=1:ncpus=8:ngpus=1:mem=32gb
+#PBS -l walltime=04:00:00
+#PBS -J 42-51%5
+#PBS -j oe
+#PBS -o logs_pbs_output/
+# === 3-fold SE-HTGNN (CUDA-enabled dhgas env, --llm_embedding_path required) ===
+# Submit:  qsub -v FOLD=1 us_sehtgnn_3fold.pbs
+# Hand-written (not generated) because SE-HTGNN uses DGL and requires the
+# `dhgas` conda env (CUDA-enabled DGL build); the pyg21cu118 env has CPU-only
+# DGL and crashes on `g.to('cuda')`. Fixed 2026-11-02.
+
+set -eo pipefail
+HOSTNAME_CHECK=$(hostname)
+if echo "$HOSTNAME_CHECK" | grep -q "^k207"; then
+  echo "[GUARD] Landed on k207 (CUDA-incompatible). Exiting cleanly."; exit 0
+fi
+
+FOLD=${FOLD:-2}
+case $FOLD in
+  1) export TEST_END_Q=48 ;;
+  2) export TEST_END_Q=56 ;;
+  3) export TEST_END_Q=64 ;;
+  *) echo "FATAL: FOLD must be 1/2/3 (got '$FOLD')"; exit 1 ;;
+esac
+SEED=$PBS_ARRAY_INDEX
+echo "=== SE-HTGNN FOLD=$FOLD seed=$SEED TEST_END_Q=$TEST_END_Q host=$(hostname) $(date) ==="
+
+cd "${REPO_ROOT:-$PBS_O_WORKDIR}"
+export PYTHONPATH=${REPO_ROOT:-$PBS_O_WORKDIR}:${PYTHONPATH:-}
+
+# Activate CUDA-enabled DGL env (matches thesis SE-HTGNN runs).
+set +u
+source $(conda info --base)/etc/profile.d/conda.sh
+conda activate dhgas
+set -u
+if [ -d "$CONDA_PREFIX/lib" ]; then
+    export LD_LIBRARY_PATH=$CONDA_PREFIX/lib:${LD_LIBRARY_PATH:-}
+fi
+if [ -d "/usr/local/cuda-11.8/lib64" ]; then
+    export LD_LIBRARY_PATH=/usr/local/cuda-11.8/lib64:${LD_LIBRARY_PATH:-}
+fi
+
+export FUNDS_GRAPH_PKL=${DATA_ROOT}/us/graph.pkl
+export INCLUDE_MGMT_COMPANY=1
+export FUNDS_LEARNABLE_FEATS=1
+export TARGET_MODE=value
+export TARGET_VALUE_SCALE=raw
+export SPLIT_SAFE_FEATURE_SCALING=1
+export FEATURE_SCALING_METHOD=auto
+export VAL_HORIZON=7
+export TEST_HORIZON=7
+export EDGE_WEIGHT_MODE=percent
+export SPLIT_GAP=2
+export VAL_QUARTERS=4
+export TEST_QUARTERS=8
+export NEW_EDGE_STRICT=1
+export SAVE_EDGE_PREDICTIONS=1
+export SPLIT_SAFE_STOCK_SCALING=1
+export FUND_PORTFOLIO_FEATURES=0
+export STAGE1_WEIGHTED_BCE=0
+
+PY=python
+SCRIPT=scripts/run/run_model_casmln_neg.py
+LLM_EMB=${DATA_ROOT}/us/sehtgnn_llm_features.pt
+H5=${DATA_ROOT}/us/prospectus_embeddings.h5
+
+LOG_ROOT=logs/${PBS_JOBNAME:-run}/fold${FOLD}
+LOG_DIR=$LOG_ROOT/seed_${SEED}
+RESULT_FILE=$LOG_DIR/hgt_plus_edge_weight_results.json
+if [ -f "$RESULT_FILE" ]; then
+  echo "SKIP: $RESULT_FILE already exists"; exit 0
+fi
+mkdir -p "$LOG_DIR"
+export OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 NUMEXPR_NUM_THREADS=8
+
+$PY $SCRIPT \
+  --model SEHTGNN --dataset Funds --task link_weight_multitask_new_twostage \
+  --device cuda --seed $SEED \
+  --time_window 8 --neg_sampling_ratio 1.0 \
+  --hid_dim 64 --n_heads 4 --n_layers 2 \
+  --lr 0.001 --wd 5e-4 \
+  --dropout 0.3 --norm 1 --grad_clip 5.0 \
+  --max_epochs 2000 --patience 50 \
+  --use_joint_losses --use_amp 0 \
+  --stage1_monitor auc \
+  --llm_embedding_path "$LLM_EMB" \
+  --use_prospectus \
+  --prospectus_emb_path "$H5" \
+  --prospectus_fusion_mode concat \
+  --no_modality_dropout \
+  --risk_weight 0.0 \
+  --numerical_dim 11 \
+  --no_phase_scheduler \
+  --no_staleness \
+  --log_dir "$LOG_DIR" \
+  > "$LOG_DIR/output.log" 2>&1
+echo "Seed $SEED done: $(date)"

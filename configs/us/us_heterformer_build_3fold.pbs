@@ -1,0 +1,53 @@
+#!/bin/bash
+#PBS -N 3f_hf_build
+#PBS -q dbgcsegpu2
+#PBS -l select=1:ncpus=4:ngpus=1:mem=32gb
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -o logs_pbs_output/
+# === 3-fold Heterformer step 1/4: build main + pretrain TSVs for the fold ===
+# Submit:  qsub -v FOLD=1 us_heterformer_build_3fold.pbs
+# Downstream jobs (pretrain_p, pretrain_s, train, stage2) all read from
+# $DATA_DIR, which is fold-scoped so folds never clobber each other.
+
+set -eo pipefail
+HOSTNAME_CHECK=$(hostname)
+if echo "$HOSTNAME_CHECK" | grep -q "^k207"; then
+  echo "[GUARD] Landed on k207. Exiting cleanly."; exit 0
+fi
+
+cd "${REPO_ROOT:-$PBS_O_WORKDIR}"
+export PYTHONPATH=${REPO_ROOT:-$PBS_O_WORKDIR}:${PYTHONPATH:-}
+
+FOLD=${FOLD:-2}
+case $FOLD in
+  1) TQ=32; VMIN=35; VMAX=38; TMIN=41; TMAX=48 ;;
+  2) TQ=40; VMIN=43; VMAX=46; TMIN=49; TMAX=56 ;;
+  3) TQ=48; VMIN=51; VMAX=54; TMIN=57; TMAX=64 ;;
+  *) echo "FATAL: FOLD must be 1/2/3 (got '$FOLD')"; exit 1 ;;
+esac
+
+REPO=${REPO_ROOT:-$PBS_O_WORKDIR}
+PY=python
+DATA_DIR=${DATA_ROOT}/us/heterformer_3fold/fold${FOLD}_q${TQ}train_q${VMIN}-${VMAX}val_q${TMIN}-${TMAX}test
+LOG_DIR=$REPO/logs/${PBS_JOBNAME:-run}/fold${FOLD}/build_data
+mkdir -p "$LOG_DIR"
+
+echo "=== Heterformer FOLD=$FOLD build TSVs ==="
+echo "  DATA_DIR=$DATA_DIR  TQ=$TQ VMIN=$VMIN VMAX=$VMAX TMIN=$TMIN TMAX=$TMAX"
+echo "  Host: $(hostname)  Start: $(date)"
+
+$PY -u $ROOT/mutual_fund_prediction/scripts/heterformer/build_funds_data.py \
+  --train_quarter_idx $TQ \
+  --val_quarter_min $VMIN --val_quarter_max $VMAX \
+  --test_quarter_min $TMIN --test_quarter_max $TMAX \
+  --out_dir "$DATA_DIR" \
+  > "$LOG_DIR/build_main.log" 2>&1
+
+$PY -u $ROOT/mutual_fund_prediction/scripts/heterformer/build_pretrain_data.py \
+  --train_quarter_idx $TQ \
+  --pretrain_dir "$DATA_DIR/pretrain_dir" \
+  > "$LOG_DIR/build_pretrain.log" 2>&1
+
+echo "=== build DONE $(date) ==="
+cat "$DATA_DIR/meta.json" | tail -30 || true

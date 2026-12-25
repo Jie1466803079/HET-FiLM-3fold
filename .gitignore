@@ -12,7 +12,8 @@ dist/
 .ipynb_checkpoints/
 
 # Data — never committed. Fetch via scripts/download_data.sh instead.
-data/
+# Anchor to repo root so core/data/ (dataset Python classes) is not matched.
+/data/
 data_stub/*.pkl
 data_stub/*.h5
 data_stub/*.pt

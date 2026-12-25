@@ -1,0 +1,56 @@
+#!/bin/bash
+#PBS -N 3f_hf_pre_p
+#PBS -q dbgcsegpu2
+#PBS -l select=1:ncpus=8:ngpus=1:mem=48gb
+#PBS -l walltime=01:00:00
+#PBS -j oe
+#PBS -o logs_pbs_output/
+# === 3-fold Heterformer step 2/4: pretrain mode 'p' (publisher=mgmt_company) ===
+# Submit:  qsub -v FOLD=1 us_heterformer_pretrain_p_3fold.pbs
+# Depends on us_heterformer_build_3fold.pbs having produced $DATA_DIR/pretrain_dir/.
+
+set -eo pipefail
+HOSTNAME_CHECK=$(hostname)
+if echo "$HOSTNAME_CHECK" | grep -q "^k207"; then
+  echo "[GUARD] Landed on k207. Exiting cleanly."; exit 0
+fi
+
+cd "${REPO_ROOT:-$PBS_O_WORKDIR}"
+export PYTHONPATH=${REPO_ROOT:-$PBS_O_WORKDIR}:${PYTHONPATH:-}
+# export HF_HOME=...  # set this to your HuggingFace cache dir
+export TOKENIZERS_PARALLELISM=false
+
+FOLD=${FOLD:-2}
+case $FOLD in
+  1) TQ=32; VMIN=35; VMAX=38; TMIN=41; TMAX=48 ;;
+  2) TQ=40; VMIN=43; VMAX=46; TMIN=49; TMAX=56 ;;
+  3) TQ=48; VMIN=51; VMAX=54; TMIN=57; TMAX=64 ;;
+  *) echo "FATAL: FOLD must be 1/2/3 (got '$FOLD')"; exit 1 ;;
+esac
+
+REPO=${REPO_ROOT:-$PBS_O_WORKDIR}
+PY=python
+DATA_DIR=${DATA_ROOT}/us/heterformer_3fold/fold${FOLD}_q${TQ}train_q${VMIN}-${VMAX}val_q${TMIN}-${TMAX}test/pretrain_dir
+META=$DATA_DIR/pretrain_meta.json
+LOG_DIR=$REPO/logs/${PBS_JOBNAME:-run}/fold${FOLD}/pretrain_p
+mkdir -p "$LOG_DIR"
+for f in "$DATA_DIR/train_p.tsv" "$DATA_DIR/val_p.tsv" "$META"; do
+  if [ ! -f "$f" ]; then echo "[GUARD] $f missing — run build first."; exit 2; fi
+done
+
+SHELVES_NUM=$($PY -c "import json; print(json.load(open('$META'))['n_stocks_shelves_num'])")
+PUBLISHER_NUM=$($PY -c "import json; print(json.load(open('$META'))['n_mgmt_publisher_num'])")
+
+PRETRAIN_DIR=$REPO/third_party/heterformer_src/pretrain
+cd "$PRETRAIN_DIR"
+echo "=== pretrain p FOLD=$FOLD  shelves=$SHELVES_NUM publisher=$PUBLISHER_NUM  $(date) ==="
+$PY -u main.py \
+  --mode train --data_path "$DATA_DIR" --pretrain_mode p \
+  --model_dir "$DATA_DIR" \
+  --shelves_num $SHELVES_NUM --publisher_num $PUBLISHER_NUM \
+  --author_num 1 --language_code_num 1 --format_num 1 \
+  --max_length 64 --author_embed 64 \
+  --train_batch_size 50 --epochs 10 --lr 1e-4 --early_stop 3 --random_seed 42 \
+  > "$LOG_DIR/pretrain.log" 2>&1
+echo "=== pretrain p DONE $(date) ==="
+ls -lh "$DATA_DIR"/*.pt 2>&1 || true

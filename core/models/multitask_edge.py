@@ -333,6 +333,14 @@ class MultiTaskEdgePredictor(nn.Module):
             )
 
     def encode(self, support_graph, *args, **kwargs):
+        # Unified-time-graph loader dispatch: support_graph is a single
+        # HeteroData with per-edge Δ (not a list of snapshots). All auxiliary
+        # heads (SpAB, TCETF, TBA, etc.) are blocked by the --unified_time_graph
+        # fail-fast guards upstream, so this branch only needs to handle text
+        # fusion + edge-trajectory FiLM.
+        _is_unified = (not isinstance(support_graph, (list, tuple))
+                       and getattr(support_graph, '_is_unified', False))
+
         # M1 (IBF probe): bypass fusion-into-encoder, precompute g_f_eff + context
         # for the LAST support snapshot (scoring time). Encoder runs on raw fund
         # features. When self.use_intent_attention is False, this entire block is
@@ -341,7 +349,10 @@ class MultiTaskEdgePredictor(nn.Module):
             self._prepare_intent_caches(support_graph)
         elif self.use_prospectus and self.prospectus_loader is not None:
             # PROSPECTUS_INTEGRATION: fuse text features into fund nodes before GNN
-            support_graph = self._apply_prospectus_fusion(support_graph)
+            if _is_unified:
+                support_graph = self._apply_prospectus_fusion_unified(support_graph)
+            else:
+                support_graph = self._apply_prospectus_fusion(support_graph)
 
         # Component 2 attention modulation: build per-snapshot edge_bias_dict for
         # fund↔stock relations. Bias = β·cos(W_T·abs_proj(E_f), W_S·φ(stock_s)).
@@ -355,8 +366,14 @@ class MultiTaskEdgePredictor(nn.Module):
         # fund-stock relations. h(t) is causal; γ, β are zero at init.
         if (getattr(self, 'use_edge_trajectory', False)
                 and self.edge_trajectory_encoder is not None):
-            traj_per_snapshot = self._compute_edge_trajectory_dict(support_graph)
-            kwargs['edge_attr_traj_dict_per_snapshot'] = traj_per_snapshot
+            if _is_unified:
+                # Unified-graph ET-FiLM: pair-identify edges, build dense-padded
+                # trajectory per (fund, stock) pair, run through GRU + γ/β heads,
+                # broadcast per-pair (γ, β) to every historical edge of that pair.
+                kwargs['edge_attr_traj_dict'] = self._compute_edge_trajectory_dict_unified(support_graph)
+            else:
+                traj_per_snapshot = self._compute_edge_trajectory_dict(support_graph)
+                kwargs['edge_attr_traj_dict_per_snapshot'] = traj_per_snapshot
 
         # TCMP: pass per-snapshot fund text vectors (cached by prospectus fusion
         # in self._abs_proj_per_snapshot) to the encoder for per-layer FiLM.
@@ -943,6 +960,177 @@ class MultiTaskEdgePredictor(nn.Module):
         self._last_align_score = None
         self._last_align_gate = None
         return fused
+
+    # ─────────────────────────────────────────────────────────────────────────
+    # Unified-time-graph helpers (--unified_time_graph).  Operate on a single
+    # HeteroData produced by FundsUnifiedTimeDataset._build_unified.  Both
+    # methods explicitly refuse text-conditioning on the FiLM path:
+    #   • prospectus text replaces fund node features (same gated-mixture as
+    #     the snapshot loader; this is NOT FiLM on edges).
+    #   • edge-trajectory FiLM is driven ONLY by edge-weight history. Text
+    #     flags --use_tcetf, --tcetf_text_init, --tcetf_text_step_input are
+    #     fail-fast blocked upstream by the run_model.py guards.
+    # ─────────────────────────────────────────────────────────────────────────
+
+    def _apply_prospectus_fusion_unified(self, unified_graph):
+        """Fuse prospectus text into fund features on a unified-time graph.
+
+        The unified graph has `edge_time = Δ` (not absolute snapshot idx), so
+        the absolute quarter index for text lookup comes from
+        `unified_graph._query_snapshot_idx` (set by
+        FundsUnifiedTimeDataset._build_unified = absolute idx of the latest
+        support quarter).  Aux heads (SpAB, TBA, TCETF, etc.) are blocked by
+        upstream fail-fast guards, so this method omits them.
+        """
+        if not self.use_prospectus or self.prospectus_loader is None:
+            return unified_graph
+        if 'fund' not in unified_graph.node_types:
+            return unified_graph
+        if not hasattr(unified_graph['fund'], 'x') or unified_graph['fund'].x is None:
+            return unified_graph
+
+        fund_x = unified_graph['fund'].x
+        N_funds = fund_x.shape[0]
+        device = fund_x.device
+
+        snapshot_idx = int(getattr(unified_graph, '_query_snapshot_idx', 0))
+        if self._dataset_keys is not None and snapshot_idx < len(self._dataset_keys):
+            qi = self.prospectus_loader.timestamp_to_quarter_idx(
+                self._dataset_keys[snapshot_idx]
+            )
+        else:
+            qi = snapshot_idx
+        if qi < 0 or qi >= self.prospectus_loader.N_QUARTERS:
+            self._abs_proj_per_snapshot = [None]
+            self._last_stock_raw = (unified_graph['stock'].x.clone()
+                                    if 'stock' in unified_graph.node_types
+                                    and hasattr(unified_graph['stock'], 'x')
+                                    else None)
+            self._last_align_loss = None
+            self._last_align_score = None
+            self._last_align_gate = None
+            return unified_graph
+
+        fund_ids = torch.arange(N_funds, dtype=torch.long)
+        text_feats = self.prospectus_loader.get_fund_text_features(fund_ids, qi)
+        text_feats = {k: v.to(device) for k, v in text_feats.items()}
+
+        if self.training and self.modality_dropout_p > 0:
+            if torch.rand(1).item() < self.modality_dropout_p:
+                text_feats["abs_emb"] = torch.zeros_like(text_feats["abs_emb"])
+                text_feats["delta_t"] = torch.full_like(text_feats["delta_t"], -1)
+
+        if getattr(self.prospectus_fusion, 'use_fund_aware_gate', False):
+            text_feats['fund_ids'] = fund_ids.to(device)
+
+        h_fund, abs_proj = self.prospectus_fusion(text_feats, fund_x)
+
+        # Clone before mutating fund.x so repeated encode() calls don't see a
+        # mutated 128-d numerical input (the parent snapshot path does the
+        # same at _fuse_single_snapshot line 1381). Without this, the second
+        # encode of the same unified_graph passes 128-d fund.x as "numerical"
+        # into prospectus_fusion → gate_linear dim mismatch (139 vs 256).
+        unified_graph = unified_graph.clone()
+        unified_graph['fund'].x = h_fund
+
+        # Length-1 list so downstream code reading _abs_proj_per_snapshot[0]
+        # keeps working.  No per-snapshot semantics in unified mode.
+        self._abs_proj_per_snapshot = [abs_proj.detach()]
+        self._last_stock_raw = (unified_graph['stock'].x.clone()
+                                if 'stock' in unified_graph.node_types
+                                and hasattr(unified_graph['stock'], 'x')
+                                else None)
+        self._last_align_loss = None
+        self._last_align_score = None
+        self._last_align_gate = None
+        return unified_graph
+
+    def _compute_edge_trajectory_dict_unified(self, unified_graph):
+        """Per-edge-type (γ, β) FiLM tensors for the unified-time graph.
+
+        Returns a single dict (not a list):
+            { ('fund','holds_stock','stock'):   (γ_edges, β_edges),
+              ('stock','rev_holds_stock','fund'): (γ_edges, β_edges) }
+        γ_edges, β_edges are shaped (E, H, D) — one row per edge in the
+        unified graph.  All edges of the same (fund, stock) pair share the
+        same γ, β (= the pair's final GRU state → FiLM heads), broadcast
+        across all historical observations of that pair.
+
+        NO text-conditioning on this path.  The GRU input is strictly
+        (weight, Δweight, presence) per quarter; text_per_fund,
+        text_per_snapshot, text_per_edge are all forced to None.
+        """
+        FWD = ('fund', 'holds_stock', 'stock')
+        REV = ('stock', 'rev_holds_stock', 'fund')
+        T = int(self.time_window) if getattr(self, 'time_window', None) else 8
+
+        if FWD not in unified_graph.edge_types:
+            return {}
+        ei_fwd = unified_graph[FWD].edge_index
+        if ei_fwd.numel() == 0:
+            return {}
+        et_fwd = unified_graph[FWD].edge_time   # Δ ∈ {1..T}
+        ew_fwd = getattr(unified_graph[FWD], 'edge_attr', None)
+        if ew_fwd is None:
+            ew_fwd = torch.zeros(ei_fwd.shape[1], device=ei_fwd.device)
+        else:
+            ew_fwd = ew_fwd.float().view(-1)
+        device = ei_fwd.device
+
+        # Reconstruct per-snapshot edge dicts from the unified graph by
+        # splitting edges on Δ.  Snapshot q_idx (oldest=0 ... newest=T-1)
+        # corresponds to Δ = T - q_idx.  snap_dicts[q_idx] = that quarter's
+        # observations.  Weights carry through as edge_weight.
+        snap_dicts = []
+        for q_idx in range(T):
+            delta = T - q_idx
+            mask = (et_fwd == delta)
+            if mask.any():
+                sei = ei_fwd[:, mask]
+                sew = ew_fwd[mask]
+            else:
+                sei = torch.zeros((2, 0), dtype=torch.long, device=device)
+                sew = torch.zeros(0, device=device)
+            snap_dicts.append({'edge_index': sei, 'edge_weight': sew})
+
+        # Use the newest-snapshot (Δ=1) edges as the "query" for parity with
+        # the snapshot-mode semantics the encoder expects.
+        newest_mask = (et_fwd == 1)
+        query_ei = ei_fwd[:, newest_mask] if newest_mask.any() else None
+
+        # NO text-conditioning on the FiLM path.  Both text_per_fund and
+        # text_per_snapshot are forced to None regardless of encoder flags.
+        H, inv_per_snap, sorted_keys, max_stock = self.edge_trajectory_encoder.encode(
+            snap_dicts, query_edge_index=query_ei,
+            text_per_fund=None,
+            text_per_snapshot=None,
+        )
+        if H.shape[1] == 0:
+            return {}
+
+        # Use the final time-step state H[-1] as the per-pair representation
+        # (captures full window). One γ, β per pair, broadcast to every
+        # historical edge of that pair in the unified graph.
+        h_final = H[-1]  # (E_registry, traj_dim)
+
+        fwd_keys = ei_fwd[0] * max_stock + ei_fwd[1]
+        fwd_inv = torch.searchsorted(sorted_keys, fwd_keys).clamp(max=H.shape[1] - 1)
+        h_t_fwd = h_final[fwd_inv]
+        γ_fwd, β_fwd = self.edge_trajectory_film(h_t_fwd, FWD, text_per_edge=None)
+
+        result = {FWD: (γ_fwd, β_fwd)}
+
+        if REV in unified_graph.edge_types:
+            ei_rev = unified_graph[REV].edge_index
+            if ei_rev.numel() > 0:
+                # REV edges are (stock, fund); swap to recover the same key.
+                rev_keys = ei_rev[1] * max_stock + ei_rev[0]
+                rev_inv = torch.searchsorted(sorted_keys, rev_keys).clamp(max=H.shape[1] - 1)
+                h_t_rev = h_final[rev_inv]
+                γ_rev, β_rev = self.edge_trajectory_film(h_t_rev, REV, text_per_edge=None)
+                result[REV] = (γ_rev, β_rev)
+
+        return result
 
     def _prepare_intent_caches(self, support_graph):  # M1 (IBF probe)
         """Populate per-snapshot caches consumed by intent_attention at the head.

@@ -16,6 +16,13 @@ def get_args(args=None):
     parser.add_argument("--twin", type=int, default=-1)
     parser.add_argument("--time_window", type=int, default=-1,
                         help="Optional override for temporal window (falls back to dataset default when -1)")
+    parser.add_argument("--unified_time_graph", action="store_true",
+                        help="Use FundsUnifiedTimeDataset instead of FundsEdgeWeightDataset: "
+                             "fold T=time_window support snapshots into a single HeteroData "
+                             "with per-edge edge_time = query_quarter - observed_quarter. "
+                             "Required for paper-faithful HGT RTE. "
+                             "Only compatible with --model {HGT, HGT+, HGT+EW}; "
+                             "incompatible with --use_tcetf and other auxiliary heads.")
     parser.add_argument("--test_full", type=int, default=-1)
     parser.add_argument("--predict_type", type=str, default="")
     parser.add_argument("--in_dim", type=int, default=-1)

@@ -20,6 +20,12 @@ import time
 
 # args
 args = get_args()
+# PhaseScheduler is permanently disabled (user decision, 2026-10-30): the
+# A/B/C freeze schedule is not used in any thesis-reported run. Any PBS that
+# still passes --use_prospectus without --no_phase_scheduler is force-routed
+# through the regular (no-freeze) trainer. Set args.no_phase_scheduler before
+# any gate reads it so the behaviour is uniform across skip_stage1 paths too.
+args.no_phase_scheduler = True
 # If a specific time window was provided, prefer it over twin
 if getattr(args, "twin", -1) == -1 and getattr(args, "time_window", -1) != -1:
     args.twin = args.time_window
@@ -220,7 +226,38 @@ if getattr(args, "task", "") in (
     setup_seed(args.seed)
     time_window = args.twin if args.twin != -1 else 5
     neg_ratio = getattr(args, "neg_sampling_ratio", 1.0)
-    dataset = FundsEdgeWeightDataset(
+
+    # Dispatch: --unified_time_graph routes to the paper-faithful HGT loader
+    # that folds T support snapshots into one HeteroData with per-edge
+    # edge_time = Δ (query_quarter - observed_quarter). Fail-fast on
+    # incompatible model/flag combinations.
+    _unified = getattr(args, 'unified_time_graph', False)
+    if _unified:
+        _allowed_models = {'HGT', 'HGT+', 'HGT+EW'}
+        if args.model not in _allowed_models:
+            raise ValueError(
+                f"--unified_time_graph only supports {sorted(_allowed_models)}; "
+                f"got --model {args.model}. HTGNN/DHSpace/SEHTGNN use their own "
+                f"paper-defined snapshot handling; the unified loader is for "
+                f"paper-faithful HGT only."
+            )
+        for _bad in ('use_spatial_attention_bias', 'use_tcetf',
+                     'tcetf_text_init', 'tcetf_text_step_input',
+                     'use_text_behavior_alignment', 'use_jacgate',
+                     'use_tbassave', 'use_tcmp'):
+            if getattr(args, _bad, False):
+                raise ValueError(
+                    f"--{_bad} is incompatible with --unified_time_graph "
+                    f"(no text-conditioning on the edge-FiLM path; the "
+                    f"unified loader runs edge-weight-only ET-FiLM by design). "
+                    f"Drop the flag or use the snapshot loader."
+                )
+        from core.data.funds_unified_time import FundsUnifiedTimeDataset as _DatasetCls
+        print(f"[run_model] --unified_time_graph: using FundsUnifiedTimeDataset "
+              f"(paper-faithful HGT with per-edge Δ edge_time)", flush=True)
+    else:
+        _DatasetCls = FundsEdgeWeightDataset
+    dataset = _DatasetCls(
         time_window=time_window,
         neg_sampling_ratio=neg_ratio,
         seed=args.seed,

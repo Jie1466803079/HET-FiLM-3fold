@@ -1,0 +1,87 @@
+#!/bin/bash
+#PBS -N 3f_dysat
+#PBS -q dbgcsegpu2
+#PBS -l select=1:ncpus=8:ngpus=1:mem=32gb
+#PBS -l walltime=02:00:00
+#PBS -J 42-51%5
+#PBS -j oe
+#PBS -o logs_pbs_output/
+# === 3-fold DySAT rerun — concat text, no PhaseScheduler ===
+# Submit:  qsub -v FOLD=1 us_dysat_3fold.pbs   (also FOLD=2 / FOLD=3)
+# Fold boundaries (user spec, 2026-10-30):
+#   Fold 1  Train [8..32] | Val [35..38] | Test [41..48]   TEST_END_Q=48
+#   Fold 2  Train [8..40] | Val [43..46] | Test [49..56]   TEST_END_Q=56
+#   Fold 3  Train [8..48] | Val [51..54] | Test [57..64]   TEST_END_Q=64
+# PhaseScheduler is permanently disabled (run_model.py:28).
+
+set -eo pipefail
+HOSTNAME_CHECK=$(hostname)
+if echo "$HOSTNAME_CHECK" | grep -q "^k207"; then
+  echo "[GUARD] Landed on k207 (CUDA-incompatible). Exiting cleanly."; exit 0
+fi
+
+FOLD=${FOLD:-2}
+case $FOLD in
+  1) export TEST_END_Q=48 ;;
+  2) export TEST_END_Q=56 ;;
+  3) export TEST_END_Q=64 ;;
+  *) echo "FATAL: FOLD must be 1/2/3 (got '$FOLD')"; exit 1 ;;
+esac
+SEED=$PBS_ARRAY_INDEX
+echo "=== DySAT FOLD=$FOLD seed=$SEED TEST_END_Q=$TEST_END_Q host=$(hostname) $(date) ==="
+
+cd "${REPO_ROOT:-$PBS_O_WORKDIR}"
+export PYTHONPATH=${REPO_ROOT:-$PBS_O_WORKDIR}:${PYTHONPATH:-}
+
+export FUNDS_GRAPH_PKL=${DATA_ROOT}/us/graph.pkl
+export INCLUDE_MGMT_COMPANY=1
+export FUNDS_LEARNABLE_FEATS=1
+export TARGET_MODE=value
+export TARGET_VALUE_SCALE=raw
+export SPLIT_SAFE_FEATURE_SCALING=1
+export FEATURE_SCALING_METHOD=auto
+export VAL_HORIZON=7
+export TEST_HORIZON=7
+export EDGE_WEIGHT_MODE=percent
+export SPLIT_GAP=2
+export VAL_QUARTERS=4
+export TEST_QUARTERS=8
+export NEW_EDGE_STRICT=1
+export SAVE_EDGE_PREDICTIONS=1
+export SPLIT_SAFE_STOCK_SCALING=1
+export FUND_PORTFOLIO_FEATURES=0
+export STAGE1_WEIGHTED_BCE=0
+
+PY=python
+SCRIPT=scripts/run/run_model_casmln_neg.py
+H5=${DATA_ROOT}/us/prospectus_embeddings.h5
+
+LOG_ROOT=logs/${PBS_JOBNAME:-run}/fold${FOLD}
+LOG_DIR=$LOG_ROOT/seed_${SEED}
+RESULT_FILE=$LOG_DIR/hgt_plus_edge_weight_results.json
+if [ -f "$RESULT_FILE" ]; then
+  echo "SKIP: $RESULT_FILE already exists"; exit 0
+fi
+mkdir -p "$LOG_DIR"
+export OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 NUMEXPR_NUM_THREADS=8
+
+$PY $SCRIPT \
+  --model DySAT --dataset Funds --task link_weight_multitask_new_twostage \
+  --device cuda --seed $SEED \
+  --time_window 8 --neg_sampling_ratio 1.0 \
+  --hid_dim 64 --n_heads 4 --n_layers 2 \
+  --lr 0.001 --wd 0.0 \
+  --max_epochs 2000 --patience 50 \
+  --use_joint_losses --use_amp 0 \
+  --stage1_monitor auc \
+  --use_prospectus \
+  --prospectus_emb_path "$H5" \
+  --prospectus_fusion_mode concat \
+  --no_modality_dropout \
+  --risk_weight 0.0 \
+  --numerical_dim 11 \
+  --no_phase_scheduler \
+  --no_staleness \
+  --log_dir "$LOG_DIR" \
+  > "$LOG_DIR/output.log" 2>&1
+echo "Seed $SEED done: $(date)"

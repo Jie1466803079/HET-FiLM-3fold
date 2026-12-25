@@ -1,0 +1,72 @@
+#!/bin/bash
+#PBS -N 3f_hf_train
+#PBS -q dbgcsegpu2
+#PBS -l select=1:ncpus=16:ngpus=1:mem=64gb:gpu_v100=True
+#PBS -l walltime=12:00:00
+#PBS -j oe
+#PBS -o logs_pbs_output/
+# === 3-fold Heterformer step 3/4: main link-prediction training (Stage 1) ===
+# Submit:  qsub -v FOLD=1 us_heterformer_train_3fold.pbs
+# Requires: pretrain_dir with shelves_MF_64.pt / publisher_MF_64.pt / stubs.
+
+set -eo pipefail
+HOSTNAME_CHECK=$(hostname)
+if echo "$HOSTNAME_CHECK" | grep -q "^k207"; then
+  echo "[GUARD] Landed on k207. Exiting cleanly."; exit 0
+fi
+
+cd "${REPO_ROOT:-$PBS_O_WORKDIR}"
+export PYTHONPATH=${REPO_ROOT:-$PBS_O_WORKDIR}:${PYTHONPATH:-}
+# export HF_HOME=...  # set this to your HuggingFace cache dir
+export TOKENIZERS_PARALLELISM=false
+
+FOLD=${FOLD:-2}
+case $FOLD in
+  1) TQ=32; VMIN=35; VMAX=38; TMIN=41; TMAX=48 ;;
+  2) TQ=40; VMIN=43; VMAX=46; TMIN=49; TMAX=56 ;;
+  3) TQ=48; VMIN=51; VMAX=54; TMIN=57; TMAX=64 ;;
+  *) echo "FATAL: FOLD must be 1/2/3 (got '$FOLD')"; exit 1 ;;
+esac
+
+REPO=${REPO_ROOT:-$PBS_O_WORKDIR}
+PY=python
+DATA_DIR=${DATA_ROOT}/us/heterformer_3fold/fold${FOLD}_q${TQ}train_q${VMIN}-${VMAX}val_q${TMIN}-${TMAX}test
+PRETRAIN_DIR=$DATA_DIR/pretrain_dir
+META=$DATA_DIR/meta.json
+LOG_DIR=$REPO/logs/${PBS_JOBNAME:-run}/fold${FOLD}/train
+mkdir -p "$LOG_DIR"
+for f in "$DATA_DIR/train.tsv" "$DATA_DIR/val.tsv" "$DATA_DIR/test.tsv" "$META"; do
+  if [ ! -f "$f" ]; then echo "[GUARD] $f missing."; exit 2; fi
+done
+for f in "$PRETRAIN_DIR/shelves_MF_64.pt" "$PRETRAIN_DIR/publisher_MF_64.pt" \
+         "$PRETRAIN_DIR/author_MF_64.pt" "$PRETRAIN_DIR/language_code_MF_64.pt" \
+         "$PRETRAIN_DIR/format_MF_64.pt"; do
+  if [ ! -f "$f" ]; then echo "[GUARD] $f missing — run pretrain {p,s} first."; exit 2; fi
+done
+
+SHELVES_NUM=$($PY -c "import json; print(json.load(open('$META'))['shelves_num'])")
+AUTHOR_NUM=$($PY -c "import json; print(json.load(open('$META'))['author_num'])")
+PUBLISHER_NUM=$($PY -c "import json; print(json.load(open('$META'))['publisher_num'])")
+LANG_NUM=$($PY -c "import json; print(json.load(open('$META'))['language_code_num'])")
+FORMAT_NUM=$($PY -c "import json; print(json.load(open('$META'))['format_num'])")
+
+CKPT_DIR=$DATA_DIR/ckpt
+mkdir -p "$CKPT_DIR"
+HF_SRC=$REPO/third_party/heterformer_src
+cd "$HF_SRC"
+
+echo "=== Heterformer train FOLD=$FOLD  shelves=$SHELVES_NUM author=$AUTHOR_NUM publisher=$PUBLISHER_NUM lang=$LANG_NUM format=$FORMAT_NUM  $(date) ==="
+$PY -u main.py \
+  --mode train --data_path "$DATA_DIR" --model_dir "$CKPT_DIR" \
+  --data_mode text --pretrain_embed True --pretrain_dir "$PRETRAIN_DIR" \
+  --model_type Heterformer --pretrain_LM True \
+  --heter_embed_size 64 --attr_embed_size 768 \
+  --max_length 256 \
+  --train_batch_size 8 --val_batch_size 16 --test_batch_size 16 \
+  --book_neighbour 5 --shelves_neighbour 5 --author_neighbour 0 \
+  --lr 1e-5 --epochs 20 --early_stop 3 --log_steps 200 --random_seed 42 \
+  --weight_decay 1e-3 --adam_epsilon 1e-8 --enable_gpu True \
+  --model_name_or_path bert-base-uncased --fp16 True \
+  > "$LOG_DIR/train.log" 2>&1
+echo "=== train DONE $(date) ==="
+ls -lh "$CKPT_DIR"/ 2>&1 || true

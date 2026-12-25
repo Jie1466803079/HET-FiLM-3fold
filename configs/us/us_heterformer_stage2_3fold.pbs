@@ -1,0 +1,64 @@
+#!/bin/bash
+#PBS -N 3f_hf_s2ft
+#PBS -q dbgcsegpu2
+#PBS -l select=1:ncpus=8:ngpus=1:mem=64gb:gpu_v100=True
+#PBS -l walltime=24:00:00
+#PBS -j oe
+#PBS -o logs_pbs_output/
+# === 3-fold Heterformer step 4/4: Stage-2 FINE-TUNE eval ===
+# Unfreezes the encoder (BERT + Heterformer graph layers) and jointly fine-
+# tunes with the MLP regression head on the fold's train quarter, then
+# evaluates on val/test entry edges. Matches the "all 13 models fine-tune
+# Stage 2" uniform protocol (user decision 2026-10-30).
+#
+# Submit:  qsub -v FOLD=1 us_heterformer_stage2_3fold.pbs
+# Requires: pretrain_dir, trained Stage-1 ckpt. Walltime 24h due to BERT backprop.
+
+set -eo pipefail
+HOSTNAME_CHECK=$(hostname)
+if echo "$HOSTNAME_CHECK" | grep -q "^k207"; then
+  echo "[GUARD] Landed on k207. Exiting cleanly."; exit 0
+fi
+
+cd "${REPO_ROOT:-$PBS_O_WORKDIR}"
+export PYTHONPATH=${REPO_ROOT:-$PBS_O_WORKDIR}:${PYTHONPATH:-}
+# export HF_HOME=...  # set this to your HuggingFace cache dir
+export TOKENIZERS_PARALLELISM=false
+
+FOLD=${FOLD:-2}
+case $FOLD in
+  1) TQ=32; VMIN=35; VMAX=38; TMIN=41; TMAX=48 ;;
+  2) TQ=40; VMIN=43; VMAX=46; TMIN=49; TMAX=56 ;;
+  3) TQ=48; VMIN=51; VMAX=54; TMIN=57; TMAX=64 ;;
+  *) echo "FATAL: FOLD must be 1/2/3 (got '$FOLD')"; exit 1 ;;
+esac
+
+REPO=${REPO_ROOT:-$PBS_O_WORKDIR}
+PY=python
+DATA_DIR=${DATA_ROOT}/us/heterformer_3fold/fold${FOLD}_q${TQ}train_q${VMIN}-${VMAX}val_q${TMIN}-${TMAX}test
+CKPT_DIR=$DATA_DIR/ckpt
+LATEST_CKPT=$(ls -t "$CKPT_DIR"/*.pt 2>/dev/null | head -1)
+if [ -z "$LATEST_CKPT" ]; then
+  echo "[GUARD] no .pt in $CKPT_DIR — run us_heterformer_train_3fold.pbs first."; exit 2
+fi
+LOG_DIR=$REPO/logs/${PBS_JOBNAME:-run}/fold${FOLD}/eval_stage2_finetune
+mkdir -p "$LOG_DIR"
+OUT_DIR=$CKPT_DIR/eval_stage2_finetune
+
+echo "=== Heterformer Stage-2 FINE-TUNE FOLD=$FOLD  ckpt=$LATEST_CKPT  $(date) ==="
+nvidia-smi --query-gpu=name,memory.total --format=csv,noheader || true
+
+$PY -u $REPO/scripts/heterformer/evaluate_stage2_finetune.py \
+  --data_dir "$DATA_DIR" \
+  --ckpt_path "$LATEST_CKPT" \
+  --out_dir "$OUT_DIR" \
+  --encoder_lr 1e-5 \
+  --head_lr 1e-3 \
+  --edge_batch_size 4 \
+  --grad_accum 4 \
+  --head_epochs 10 \
+  --device cuda \
+  > "$LOG_DIR/stage2_ft.log" 2>&1
+
+echo "=== stage2-ft DONE $(date) ==="
+cat "$OUT_DIR/overall_metrics.json" 2>&1 || true

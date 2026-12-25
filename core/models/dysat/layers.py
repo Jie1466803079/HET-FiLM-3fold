@@ -104,14 +104,28 @@ class StructuralAttentionLayer2(nn.Module):
 
 
 class TemporalAttentionLayer(nn.Module):
-    def __init__(self, input_dim, n_heads, num_time_steps, attn_drop, residual):
+    def __init__(self, input_dim, n_heads, num_time_steps, attn_drop, residual,
+                 use_pos_emb: bool = True,
+                 scale_by_head_dim: bool = False):
         super(TemporalAttentionLayer, self).__init__()
         self.n_heads = n_heads
         self.num_time_steps = num_time_steps
         self.residual = residual
+        # Opt-out of learned per-snapshot positional embeddings (HET-FiLM
+        # ablation, 2026-10-30). Default True preserves existing behaviour for
+        # DySAT and HGT+ baseline runs.
+        self.use_pos_emb = bool(use_pos_emb)
+        # Vaswani-correct scaling: divide pre-softmax logits by sqrt(head_dim)
+        # instead of sqrt(num_time_steps). Default False preserves DySAT /
+        # thesis baseline behaviour; HET-FiLM uses True (user decision 2026-10-30).
+        self.scale_by_head_dim = bool(scale_by_head_dim)
+        self._head_dim = max(1, input_dim // n_heads)
 
         # define weights
-        self.position_embeddings = nn.Parameter(torch.Tensor(num_time_steps, input_dim))
+        if self.use_pos_emb:
+            self.position_embeddings = nn.Parameter(torch.Tensor(num_time_steps, input_dim))
+        else:
+            self.position_embeddings = None
         self.Q_embedding_weights = nn.Parameter(torch.Tensor(input_dim, input_dim))
         self.K_embedding_weights = nn.Parameter(torch.Tensor(input_dim, input_dim))
         self.V_embedding_weights = nn.Parameter(torch.Tensor(input_dim, input_dim))
@@ -123,17 +137,20 @@ class TemporalAttentionLayer(nn.Module):
 
     def forward(self, inputs):
         """In:  attn_outputs (of StructuralAttentionLayer at each snapshot):= [N, T, F]"""
-        # 1: Add position embeddings to input
-        position_inputs = (
-            torch.arange(0, self.num_time_steps)
-            .reshape(1, -1)
-            .repeat(inputs.shape[0], 1)
-            .long()
-            .to(inputs.device)
-        )
-        temporal_inputs = (
-            inputs + self.position_embeddings[position_inputs]
-        )  # [N, T, F]
+        # 1: Add position embeddings to input (unless disabled)
+        if self.use_pos_emb and self.position_embeddings is not None:
+            position_inputs = (
+                torch.arange(0, self.num_time_steps)
+                .reshape(1, -1)
+                .repeat(inputs.shape[0], 1)
+                .long()
+                .to(inputs.device)
+            )
+            temporal_inputs = (
+                inputs + self.position_embeddings[position_inputs]
+            )  # [N, T, F]
+        else:
+            temporal_inputs = inputs
 
         # 2: Query, Key based multi-head self attention.
         q = torch.tensordot(
@@ -159,7 +176,10 @@ class TemporalAttentionLayer(nn.Module):
         )  # [hN, T, F/h]
 
         outputs = torch.matmul(q_, k_.permute(0, 2, 1))  # [hN, T, T]
-        outputs = outputs / (self.num_time_steps**0.5)
+        if self.scale_by_head_dim:
+            outputs = outputs / (self._head_dim ** 0.5)
+        else:
+            outputs = outputs / (self.num_time_steps ** 0.5)
         # 4: Masked (causal) softmax to compute attention weights.
         diag_val = torch.ones_like(outputs[0])
         tril = torch.tril(diag_val)
@@ -193,7 +213,8 @@ class TemporalAttentionLayer(nn.Module):
         return outputs + inputs
 
     def xavier_init(self):
-        nn.init.xavier_uniform_(self.position_embeddings)
+        if self.position_embeddings is not None:
+            nn.init.xavier_uniform_(self.position_embeddings)
         nn.init.xavier_uniform_(self.Q_embedding_weights)
         nn.init.xavier_uniform_(self.K_embedding_weights)
         nn.init.xavier_uniform_(self.V_embedding_weights)

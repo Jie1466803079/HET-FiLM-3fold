@@ -1,0 +1,84 @@
+#!/bin/bash
+#PBS -N 3f_dhsrch
+#PBS -q dbgcsegpu2
+#PBS -l select=1:ncpus=8:ngpus=1:mem=32gb
+#PBS -l walltime=03:00:00
+#PBS -j oe
+#PBS -o logs_pbs_output/
+# === 3-fold DHSpace NAS search (one-off, per fold) ===
+# Submit:  qsub -v FOLD=1 us_dhspace_search_3fold.pbs
+# Then chain the training array:
+#   JID=$(qsub -v FOLD=1 us_dhspace_search_3fold.pbs)
+#   qsub -W depend=afterok:$JID -v FOLD=1 us_dhspace_3fold.pbs
+# SKIP guard: if the arch dir already exists this subjob exits 0 immediately
+# so dependent array jobs are released.
+
+set -eo pipefail
+HOSTNAME_CHECK=$(hostname)
+if echo "$HOSTNAME_CHECK" | grep -q "^k207"; then
+  echo "[GUARD] Landed on k207 (CUDA-incompatible). Exiting cleanly."; exit 0
+fi
+
+FOLD=${FOLD:-2}
+case $FOLD in
+  1) export TEST_END_Q=48 ;;
+  2) export TEST_END_Q=56 ;;
+  3) export TEST_END_Q=64 ;;
+  *) echo "FATAL: FOLD must be 1/2/3 (got '$FOLD')"; exit 1 ;;
+esac
+
+cd "${REPO_ROOT:-$PBS_O_WORKDIR}"
+export PYTHONPATH=${REPO_ROOT:-$PBS_O_WORKDIR}:${PYTHONPATH:-}
+
+export FUNDS_GRAPH_PKL=${DATA_ROOT}/us/graph.pkl
+export INCLUDE_MGMT_COMPANY=1
+export FUNDS_LEARNABLE_FEATS=1
+export TARGET_MODE=value
+export TARGET_VALUE_SCALE=raw
+export SPLIT_SAFE_FEATURE_SCALING=1
+export FEATURE_SCALING_METHOD=auto
+export VAL_HORIZON=7
+export TEST_HORIZON=7
+export EDGE_WEIGHT_MODE=percent
+export SPLIT_GAP=2
+export VAL_QUARTERS=4
+export TEST_QUARTERS=8
+export NEW_EDGE_STRICT=1
+export SAVE_EDGE_PREDICTIONS=1
+export SPLIT_SAFE_STOCK_SCALING=1
+export FUND_PORTFOLIO_FEATURES=0
+export STAGE1_WEIGHTED_BCE=0
+
+PY=python
+H5=${DATA_ROOT}/us/prospectus_embeddings.h5
+
+LOG_ROOT=logs/${PBS_JOBNAME:-run}/fold${FOLD}
+SEARCH_LOG=$LOG_ROOT/_search
+ARCH_DIR=$SEARCH_LOG/archs/0
+if [ -d "$ARCH_DIR" ]; then
+  echo "SKIP: $ARCH_DIR already exists"; exit 0
+fi
+mkdir -p "$SEARCH_LOG"
+export OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=8 NUMEXPR_NUM_THREADS=8
+
+echo "=== DHSpace NAS search FOLD=$FOLD TEST_END_Q=$TEST_END_Q host=$(hostname) $(date) ==="
+$PY scripts/run/search_model.py \
+  --model DHSpace --dataset Funds --task link \
+  --device 0 --seed 22 \
+  --twin 8 --n_heads 4 --n_layers 2 \
+  --max_epochs 100 --patience 10 \
+  --lr 0.01 --wd 0 \
+  --use_prospectus \
+  --prospectus_emb_path "$H5" \
+  --prospectus_fusion_mode concat \
+  --risk_weight 0.0 \
+  --no_staleness \
+  --no_modality_dropout \
+  --numerical_dim 11 \
+  --log_dir "$SEARCH_LOG" \
+  2>&1 | tee "$SEARCH_LOG/search_output.log"
+
+if [ ! -d "$ARCH_DIR" ]; then
+  echo "FATAL: search did not produce $ARCH_DIR" >&2; exit 1
+fi
+echo "Search done: $(date)"

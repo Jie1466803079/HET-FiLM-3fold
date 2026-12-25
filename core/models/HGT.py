@@ -71,11 +71,25 @@ class HGT(torch.nn.Module):
 
         # Temporal attention for aggregating across snapshots
         if time_window > 1:
+            import os as _os
             from core.models.dysat.layers import TemporalAttentionLayer
+            # HET-FiLM ablation knobs (2026-10-30, user decision): opt-out of
+            # the temporal-pooling residual and/or learned positional emb,
+            # and/or switch to Vaswani-correct sqrt(head_dim) scaling, without
+            # touching baseline behaviour. Env vars read per-run so only
+            # HET-FiLM PBSes that set them are affected.
+            _no_res = _os.environ.get("HGT_NO_TEMPORAL_RESIDUAL", "0").strip() in ("1", "true", "True", "yes")
+            _no_pos = _os.environ.get("HGT_NO_TEMPORAL_POS_EMB", "0").strip() in ("1", "true", "True", "yes")
+            _vaswani = _os.environ.get("HGT_TEMPORAL_ATTN_SCALE_HEAD", "0").strip() in ("1", "true", "True", "yes")
             self.temporal_attn = TemporalAttentionLayer(
                 hidden_channels, num_heads, time_window,
-                attn_drop=0.1, residual=True,
+                attn_drop=0.1, residual=not _no_res,
+                use_pos_emb=not _no_pos,
+                scale_by_head_dim=_vaswani,
             )
+            if _no_res or _no_pos or _vaswani:
+                print(f"[HGT temporal_attn] residual={not _no_res}  "
+                      f"use_pos_emb={not _no_pos}  scale_by_head_dim={_vaswani}")
         else:
             self.temporal_attn = None
 
@@ -144,6 +158,8 @@ class HGT(torch.nn.Module):
     def encode(self, data, *args, return_dict=False,
                edge_bias_dict_per_snapshot=None,
                edge_attr_traj_dict_per_snapshot=None,
+               edge_bias_dict=None,
+               edge_attr_traj_dict=None,
                **kwargs):
         """
         edge_bias_dict_per_snapshot: optional list (one per snapshot) of dicts
@@ -153,11 +169,21 @@ class HGT(torch.nn.Module):
             dicts keyed by edge_type → (γ, β) tuple of (E, H, D) FiLM tensors.
             Threaded into HGTConv.message for trajectory-FiLM modulation. None
             → no-op (byte-identical to baseline).
+        edge_bias_dict / edge_attr_traj_dict: single-graph aliases used by the
+            unified-time-graph loader (--unified_time_graph). When `data` is a
+            single HeteroData instead of a list, these are normalised to a
+            length-1 per-snapshot list so the existing per-snapshot loop runs
+            unchanged.
         """
         if isinstance(data, (list, tuple)):
             graphs = data
         else:
             graphs = [data]
+            # Unified-loader path: normalise single-graph kwargs to length-1 list
+            if edge_bias_dict is not None and edge_bias_dict_per_snapshot is None:
+                edge_bias_dict_per_snapshot = [edge_bias_dict]
+            if edge_attr_traj_dict is not None and edge_attr_traj_dict_per_snapshot is None:
+                edge_attr_traj_dict_per_snapshot = [edge_attr_traj_dict]
 
         # Encode each snapshot independently.
         T = len(graphs)
@@ -171,7 +197,17 @@ class HGT(torch.nn.Module):
         for t, g in enumerate(graphs):
             ebd = edge_bias_dict_per_snapshot[t] if edge_bias_dict_per_snapshot is not None else None
             etd = edge_attr_traj_dict_per_snapshot[t] if edge_attr_traj_dict_per_snapshot is not None else None
-            per_snap.append(self._encode_snapshot(g, edge_bias_dict=ebd, edge_attr_traj_dict=etd))
+            # Only pass optional kwargs when actually used. Some subclasses
+            # (HGT_EW, etc.) override _encode_snapshot with stricter signatures
+            # that don't accept edge_bias_dict / edge_attr_traj_dict. Omitting
+            # the kwargs when None keeps the baseline path byte-identical
+            # across every subclass.
+            _snap_kwargs = {}
+            if ebd is not None:
+                _snap_kwargs['edge_bias_dict'] = ebd
+            if etd is not None:
+                _snap_kwargs['edge_attr_traj_dict'] = etd
+            per_snap.append(self._encode_snapshot(g, **_snap_kwargs))
 
         predict_type = self.predict_type
 

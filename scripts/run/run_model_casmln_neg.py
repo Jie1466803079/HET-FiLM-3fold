@@ -34,6 +34,17 @@ print(f"[run_model_casmln_neg] Patching FundsEdgeWeightDataset → "
       f"FundsEdgeWeightDatasetCasMLN", flush=True)
 _fw_module.FundsEdgeWeightDataset = FundsEdgeWeightDatasetCasMLN
 
+# --unified_time_graph is now COMPATIBLE with the CasMLN-neg wrapper
+# (as of 2026-11-02). FundsEdgeWeightDatasetCasMLN now has setters on its
+# {train,val,test}_dataset properties (see funds_edge_weight_casmln.py). When
+# FundsUnifiedTimeDataset.__init__ assigns `self.train_dataset = [...]`, the
+# setter stashes to `_override_*` and the getter returns the override. Effect:
+# HGT+ unified under this wrapper uses CasMLN-literal training-universe
+# negatives (fixed per fold, no per-epoch resampling on the unified graph —
+# the unified graph folds all snapshots once). This closes the sampling
+# mismatch between HGT+ unified and the other CasMLN-sampled baselines in
+# Table 5.2. The old hard-fail guard has been removed.
+
 # === SimTeG (Task 8): bridge CLI args → env vars for the dataset class ===
 # The dataset reads SIMTEG_* env vars (see core/data/funds_edge_weight_casmln.py).
 # Default "none" → no env vars set → baseline behavior unchanged.
