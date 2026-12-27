@@ -37,14 +37,14 @@ echo "=== Heterformer FOLD=$FOLD build TSVs ==="
 echo "  DATA_DIR=$DATA_DIR  TQ=$TQ VMIN=$VMIN VMAX=$VMAX TMIN=$TMIN TMAX=$TMAX"
 echo "  Host: $(hostname)  Start: $(date)"
 
-$PY -u $ROOT/mutual_fund_prediction/scripts/heterformer/build_funds_data.py \
+$PY -u $REPO/scripts/heterformer/build_funds_data.py \
   --train_quarter_idx $TQ \
   --val_quarter_min $VMIN --val_quarter_max $VMAX \
   --test_quarter_min $TMIN --test_quarter_max $TMAX \
   --out_dir "$DATA_DIR" \
   > "$LOG_DIR/build_main.log" 2>&1
 
-$PY -u $ROOT/mutual_fund_prediction/scripts/heterformer/build_pretrain_data.py \
+$PY -u $REPO/scripts/heterformer/build_pretrain_data.py \
   --train_quarter_idx $TQ \
   --pretrain_dir "$DATA_DIR/pretrain_dir" \
   > "$LOG_DIR/build_pretrain.log" 2>&1

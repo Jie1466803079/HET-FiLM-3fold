@@ -1,8 +1,7 @@
 """HET-FiLM model: entry point to its components.
 
 HET-FiLM is assembled from the modules below; ``scripts/run/run_model.py``
-builds it from the flags in ``configs/us/us_hetfilm.pbs`` and
-``configs/canada/canada_hetfilm.pbs``.
+builds it from the flags in ``configs/us/us_hetfilm_3fold.pbs``.
 
 1. Prospectus-aware fund encoding (``ProspectusTextFusion``): gates a 128-d
    projection of the prospectus embedding against the projected numerical
