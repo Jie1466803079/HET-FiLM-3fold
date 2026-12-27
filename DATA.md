@@ -19,9 +19,8 @@ UI (click each URL, click Download) or programmatically via
 | `us/prospectus_embeddings.h5`                   | 4.0 GB  | 3,166 funds × up to 65 quarters × 1024-d, OpenAI text-embedding-3-large on 485BPOS strategy sections, report-anchored with carry-forward |
 | `us/sehtgnn_llm_features.pt`                    | 36 KB   | LLaMA-3-8B per-node-type embeddings for SE-HTGNN                        |
 | `us/tape/ta.h5`, `us/tape/p.h5`, `us/tape/e.h5` | 3 × ~1 GB | TAPE 3-channel DeBERTa-base + LoRA embeddings, 768-d per channel      |
-| `us/heterformer_3fold/fold{1,2,3}_...`          | ~5 GB   | Heterformer per-fold pretrain data + checkpoints (`pretrain_dir/`, `ckpt/`) |
 
-Total payload: **~10 GB** on top of the US graph + text.
+Total payload: **~7 GB** (US graph + prospectus embeddings + TAPE channels).
 
 ## Provenance
 
@@ -71,20 +70,6 @@ The 36 KB `.pt` file stores type-level LLaMA-3-8B embeddings that the
 SE-HTGNN baseline uses in its `LLM4init` layer. It was generated once
 from short type descriptions and does not depend on any panel state.
 
-### Heterformer per-fold assets
-
-The Heterformer pipeline (`us_heterformer_*_3fold.pbs`) requires
-build-time artefacts under `${DATA_ROOT}/us/heterformer_3fold/`:
-
-| Path                         | Content                                        |
-|------------------------------|------------------------------------------------|
-| `fold{FOLD}_...test/`        | Per-fold TSVs and metadata built from the US graph |
-| `pretrain_dir/`              | Auxiliary MF embeddings for `publisher` / `shelves` tasks |
-| `ckpt/`                      | Heterformer main checkpoint (produced by `us_heterformer_train_3fold.pbs`) |
-
-The build step (`us_heterformer_build_3fold.pbs`) generates everything
-needed except the final `ckpt/`, which comes from training.
-
 ## Rebuilding from raw sources
 
 Users with WRDS + SEC EDGAR + OpenAI API access can regenerate every
@@ -103,8 +88,6 @@ institutional repository). No code changes are required; just update
 
 - **US graph + embeddings** — derivative of WRDS/CRSP subscription data
   and public SEC EDGAR filings, distributed for academic reproducibility.
-- **Third-party checkpoints** — Heterformer checkpoints inherit their
-  upstream licence (see `third_party/heterformer_src/README.md`).
 - **No PII, no confidential holdings** — every source is either
   regulator-mandated public disclosure (SEC EDGAR) or WRDS-mediated
   academic research access (CRSP).

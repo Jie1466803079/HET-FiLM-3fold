@@ -10,7 +10,7 @@ regression.**
 
 Companion code for the paper submission. Evaluated under a **3-fold
 temporal cross-validation** on the US CRSP + SEC EDGAR panel
-(2005Q3–2021Q3, 65 quarters) against 12 baselines spanning static-
+(2005Q3–2021Q3, 65 quarters) against 11 baselines spanning static-
 homogeneous, static-heterogeneous, dynamic-heterogeneous and
 text-attributed-graph categories.
 
@@ -227,11 +227,9 @@ hetfilm/
 │   ├── run/                 # Entry points (run_model.py + wrappers)
 │   ├── data_building/       # Preprocessing: US graph + text pipelines
 │   ├── analysis/            # parse_3fold.py + other aggregators
-│   ├── heterformer/         # Heterformer-specific Stage 1 / Stage 2 evaluators
 │   └── download_data.sh     # Fetch OneDrive payload → $DATA_ROOT
-├── configs/us/              # 3-fold PBS jobs (12 baselines + HET-FiLM + 5 ablations)
+├── configs/us/              # 3-fold PBS jobs (11 baselines + HET-FiLM + 5 ablations)
 ├── third_party/
-│   ├── heterformer_src/     # KDD 2023 Heterformer, pruned
 │   └── SE-HTGNN/            # SE-HTGNN model/ + LLM feature tensors
 ├── requirements.txt
 ├── pyproject.toml
@@ -251,19 +249,12 @@ hetfilm/
 - **HET-FiLM uses `--prospectus_fusion_mode concat`** for the 3-fold
   protocol — the text channel is identical across every model so the
   comparison isolates graph-side mechanisms.
-- **Heterformer** requires a five-step pipeline (`build → pretrain_p →
-  pretrain_s → train → stage2`) per fold; all five PBS files are under
-  `configs/us/` with the `us_heterformer_*_3fold.pbs` naming.
 - **Aggregation**: `scripts/analysis/parse_3fold.py` walks
   `logs/*/fold{1,2,3}/seed_{42..51}/hgt_plus_edge_weight_results.json`
   and produces `results_3fold_perfold.csv` + `results_3fold_summary.csv`.
 
 ## Third-party code
 
-- `third_party/heterformer_src/` — lightly pruned copy of the official
-  Heterformer implementation (Jin et al., "Heterformer: Transformer-based
-  Deep Node Representation Learning on Heterogeneous Text-Rich Networks,"
-  KDD 2023).
 - `third_party/SE-HTGNN/` — LLM-enhanced SE-HTGNN backbone (`model/`) and
   the LLaMA-3-8B per-node-type feature tensors used by the SEHTGNN_LLM
   branch of `core/models/load_model.py`.
@@ -293,7 +284,6 @@ Private contact via the email address on the author's GitHub profile.
 ## License
 
 MIT for original code. Third-party code retains its upstream license
-(see `third_party/heterformer_src/README.md` and
-`third_party/SE-HTGNN/README.md`). Data payload on OneDrive is
+(see `third_party/SE-HTGNN/README.md`). Data payload on OneDrive is
 distributed under the terms of the researcher's WRDS/CRSP subscription
 and SEC EDGAR's public-filing status, for academic reproducibility only.

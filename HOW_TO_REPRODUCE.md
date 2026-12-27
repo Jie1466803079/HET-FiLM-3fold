@@ -15,7 +15,7 @@ export DATA_ROOT=/path/to/downloaded/data          # from scripts/download_data.
 export PYTHONPATH="$REPO_ROOT:$PYTHONPATH"
 ```
 
-## 12-baseline 3-fold comparison
+## 11-baseline 3-fold comparison
 
 | Model                  | Script                                        |
 |------------------------|-----------------------------------------------|
@@ -30,7 +30,6 @@ export PYTHONPATH="$REPO_ROOT:$PYTHONPATH"
 | CasMLN                 | `configs/us/us_cmln_3fold.pbs`                |
 | HGT+ (RTE)             | `configs/us/us_hgtplus_3fold.pbs`             |
 | TAPE (DeBERTa + LoRA)  | `configs/us/us_tape_3fold.pbs`                |
-| Heterformer (BERT)     | `configs/us/us_heterformer_{build,pretrain_p,pretrain_s,train,stage2}_3fold.pbs` |
 | **HET-FiLM**           | `configs/us/us_hetfilm_3fold.pbs`             |
 
 Submit each model across the three folds:
@@ -53,20 +52,6 @@ fold, then train on the discovered architecture:
 JID=$(qsub -v FOLD=1 configs/us/us_dhspace_search_3fold.pbs)
 # Step 2: train on discovered architecture, with dependency
 qsub -W depend=afterok:$JID -v FOLD=1 configs/us/us_dhspace_3fold.pbs
-```
-
-### Heterformer — five-step pipeline per fold
-
-```bash
-# Step 1: build per-fold TSVs and metadata
-JID1=$(qsub -v FOLD=1 configs/us/us_heterformer_build_3fold.pbs)
-# Step 2 & 3: pretrain the two side-task encoders
-JID2=$(qsub -W depend=afterok:$JID1 -v FOLD=1 configs/us/us_heterformer_pretrain_p_3fold.pbs)
-JID3=$(qsub -W depend=afterok:$JID1 -v FOLD=1 configs/us/us_heterformer_pretrain_s_3fold.pbs)
-# Step 4: main link-prediction training
-JID4=$(qsub -W depend=afterok:$JID2:$JID3 -v FOLD=1 configs/us/us_heterformer_train_3fold.pbs)
-# Step 5: Stage-2 fine-tune evaluation
-qsub -W depend=afterok:$JID4 -v FOLD=1 configs/us/us_heterformer_stage2_3fold.pbs
 ```
 
 ## HET-FiLM ablation
