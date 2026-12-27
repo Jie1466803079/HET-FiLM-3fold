@@ -17,6 +17,10 @@ text-attributed-graph categories.
 ## Quick start
 
 ```bash
+# 0. Clone and enter the repository
+git clone https://github.com/Jie1466803079/HET-FiLM-3fold.git
+cd HET-FiLM-3fold
+
 # 1. Environment (CUDA 11.8 host, Python 3.9+)
 pip install torch==2.1.2 --index-url https://download.pytorch.org/whl/cu118
 pip install torch-scatter torch-sparse torch-cluster \
@@ -263,6 +267,28 @@ hetfilm/
 - `third_party/SE-HTGNN/` — LLM-enhanced SE-HTGNN backbone (`model/`) and
   the LLaMA-3-8B per-node-type feature tensors used by the SEHTGNN_LLM
   branch of `core/models/load_model.py`.
+
+## Citing
+
+If you use this code, please cite the paper (BibTeX placeholder — will
+be updated on acceptance):
+
+```bibtex
+@misc{liu2026hetfilm,
+  author       = {Liu, Jie},
+  title        = {HET-FiLM: Edge-Trajectory-Conditioned Modulation for
+                  Initiation-Weight Prediction on Dynamic Heterogeneous
+                  Mutual-Fund Graphs},
+  year         = {2026},
+  howpublished = {\url{https://github.com/Jie1466803079/HET-FiLM-3fold}},
+  note         = {Preprint; code and 3-fold CV protocol}
+}
+```
+
+## Contact
+
+Issues and questions: please open a GitHub issue on this repository.
+Private contact via the email address on the author's GitHub profile.
 
 ## License
 
