@@ -66,8 +66,10 @@ paper-faithful relative temporal encoding (RTE) via `--unified_time_graph`.
 
 Entry subset (genuinely new positions), reported as the mean ± standard
 deviation across the three per-fold means (standard k-fold uncertainty;
-10 seeds per fold). HET-FiLM wins every metric × fold cell (15/15); the
-cross-fold summary below is the simplest view.
+10 seeds per fold). HET-FiLM wins 14 of 15 metric × fold cells; the single
+exception is F3 AUC, where SE-HTGNN's result is statistically indistinguishable
+from HET-FiLM's (Δ=0.0018, p=0.61, paired *t*-test). On the regression trio
+(MAE, RMSE, R²) HET-FiLM wins every cell, every fold, at p ≤ 10⁻³.
 
 | Model | AUC ↑ | AP ↑ | MAE ↓ | RMSE ↓ | R² ↑ |
 |---|---|---|---|---|---|
@@ -86,7 +88,7 @@ cross-fold summary below is the simplest view.
 
 ### Per-fold breakdown
 
-Each cell is the mean ± standard deviation over 10 seeds (42–51) within that fold. HET-FiLM row in bold wins every metric in every fold.
+Each cell is the mean ± standard deviation over 10 seeds (42–51) within that fold. HET-FiLM row in bold wins every metric in every fold except F3 AUC, where it ties with SE-HTGNN (Δ=0.0018, p=0.61, paired *t*-test).
 
 #### Fold 1 — 2016 volatility / 2017 calm
 
