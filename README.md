@@ -63,8 +63,10 @@ All 3-fold PBS files share the same uniform protocol — 10 seeds (42–51),
 identical two-stage curriculum, same support window, same negative
 sampling (CasMLN-literal 1:1 training-universe negatives), same
 hyperparameters, same frozen 1024-d prospectus text channel concatenated
-with numerical fund features. HGT+ and TAPE additionally use the
-paper-faithful relative temporal encoding (RTE) via `--unified_time_graph`.
+with numerical fund features. Two baselines differ: HGT+ uses the
+paper-faithful relative temporal encoding (RTE) via `--unified_time_graph`,
+and TAPE runs an HGT+ backbone on the separate support snapshots, with its own
+fine-tuned DeBERTa embeddings in place of the frozen text channel.
 
 ### Headline 3-fold results
 
